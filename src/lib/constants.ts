@@ -106,6 +106,7 @@ export const GOLF_PURPOSES = [
 ] as const
 
 export const EVENT_TYPE_COLORS: Record<string, string> = {
+  birthday: "#DB2777", // pink-600
   golf: "#16A34A",     // green-600
   personal: "#0D9488", // slate-500
 }
@@ -139,6 +140,8 @@ type EventColorInput = {
 }
 
 export function colorForEvent(event: EventColorInput): string {
+  // Birthdays always use their own color, even when linked to a business.
+  if (event.type === "birthday") return EVENT_TYPE_COLORS.birthday
   if (event.business_id) {
     const biz = BUSINESSES.find((b) => b.id === event.business_id)
     if (biz) return biz.color

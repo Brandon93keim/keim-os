@@ -24,6 +24,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { BUSINESSES } from "@/lib/constants"
+import { ageOn } from "@/lib/birthday"
 import {
   useDeleteEvent,
   useDeleteRecurringSingle,
@@ -55,6 +56,8 @@ const TYPE_LABELS: Record<string, string> = {
   meeting: "Meeting",
   job: "Job",
   personal: "Personal",
+  golf: "Golf",
+  birthday: "Birthday",
   reminder: "Reminder",
 }
 
@@ -172,6 +175,12 @@ export function EventDetailSheet({ open, onClose, event, onEdit, onCreateInvoice
     deleteRecurringAll.mutate(masterId, { onSuccess: onClose })
   }
 
+  const isBirthday = event.type === "birthday"
+  const birthDate = isBirthday
+    ? new Date(event.master_start_time ?? event.start_time)
+    : null
+  const birthdayAge = birthDate ? ageOn(birthDate, start) : null
+
   const dateStr = event.all_day
     ? format(start, "EEEE, MMMM d, yyyy")
     : `${format(start, "EEEE, MMMM d, yyyy")}  ·  ${format(start, "h:mm a")} – ${format(end, "h:mm a")}`
@@ -198,7 +207,7 @@ export function EventDetailSheet({ open, onClose, event, onEdit, onCreateInvoice
             </div>
 
             <div className="flex flex-wrap items-center gap-2 mt-1">
-              {!isReminder && (
+              {!isReminder && !isBirthday && (
                 <Badge variant={STATUS_VARIANT[event.status] as "default" | "secondary" | "outline" | "destructive" ?? "secondary"}>
                   {event.status}
                 </Badge>
@@ -376,6 +385,11 @@ export function EventDetailSheet({ open, onClose, event, onEdit, onCreateInvoice
             )}
 
             <div className="text-sm text-foreground">{dateStr}</div>
+            {isBirthday && birthDate && birthdayAge !== null && birthdayAge > 0 && (
+              <div className="text-sm font-medium" style={{ color: "#DB2777" }}>
+                Turns {birthdayAge} · born {format(birthDate, "MMMM d, yyyy")}
+              </div>
+            )}
 
             {recurrenceLabel && (
               <div className="flex items-center gap-1.5 text-sm text-muted-foreground">
@@ -495,7 +509,9 @@ export function EventDetailSheet({ open, onClose, event, onEdit, onCreateInvoice
             <Button
               className="flex-1 h-11 gap-2"
               onClick={() => {
-                if (isRecurring) {
+                if (isBirthday) {
+                  onEdit(event, "all")
+                } else if (isRecurring) {
                   setRecurringDialogMode("edit")
                   setRecurringDialogOpen(true)
                 } else {

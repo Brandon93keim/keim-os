@@ -167,11 +167,24 @@ export async function listEventsBetween(
     )
 
     for (const occ of occurrences) {
+      let occStart = occ
+      let occEnd = new Date(occ.getTime() + duration)
+      if (master.all_day) {
+        // rrule repeats the master's UTC clock time, which drifts an hour
+        // across DST (e.g. a birthday first saved before DST rules changed).
+        // Pin all-day occurrences to local midnight on the occurrence's date.
+        const days = Math.max(1, Math.round(duration / 86_400_000))
+        const y = occ.getUTCFullYear()
+        const m = occ.getUTCMonth()
+        const d = occ.getUTCDate()
+        occStart = new Date(y, m, d, 0, 0, 0, 0)
+        occEnd = new Date(new Date(y, m, d + days, 0, 0, 0, 0).getTime() - 1)
+      }
       instances.push({
         ...master,
         id: `${master.id}::${occ.toISOString()}`,
-        start_time: occ.toISOString(),
-        end_time: new Date(occ.getTime() + duration).toISOString(),
+        start_time: occStart.toISOString(),
+        end_time: occEnd.toISOString(),
         is_recurring_instance: true,
         master_id: master.id,
         occurrence_date: occ.toISOString(),

@@ -67,12 +67,14 @@ import {
 import { RecurrencePicker } from "./RecurrencePicker"
 import type { RecurringScope } from "./RecurringEditDialog"
 import { QuickCreateClientDialog } from "@/components/clients/QuickCreateClientDialog"
+import { BIRTHDAY_RRULE, birthdayNameFromTitle, birthdayTitle } from "@/lib/birthday"
 
 const EVENT_TYPES = [
   { value: "job", label: "Job" },
   { value: "meeting", label: "Meeting" },
   { value: "personal", label: "Personal" },
   { value: "golf", label: "Golf" },
+  { value: "birthday", label: "Birthday" },
 ] as const
 
 const MEETING_PURPOSES = [
@@ -98,13 +100,24 @@ interface Props {
   recurringOccurrenceDate?: Date
 }
 
-function buildDefaultValues(event?: CalEvent | null, defaults?: FormDefaults): EventFormInput {
+function buildDefaultValues(
+  event?: CalEvent | null,
+  defaults?: FormDefaults,
+  scope?: RecurringScope
+): EventFormInput {
   if (event) {
-    const start = new Date(event.start_time)
-    const end = new Date(event.end_time)
+    const isBirthday = event.type === "birthday"
+    // Birthdays edit the whole series, so start from the real birth date.
+    const start =
+      isBirthday && scope !== "single" && event.master_start_time
+        ? new Date(event.master_start_time)
+        : new Date(event.start_time)
+    const end = isBirthday
+      ? new Date(new Date(start).setHours(23, 59, 59, 999))
+      : new Date(event.end_time)
     return {
       type: event.type as EventFormValues["type"],
-      title: event.title,
+      title: isBirthday ? birthdayNameFromTitle(event.title) : event.title,
       business_id: (event.business_id as (typeof BUSINESS_IDS)[number] | null) ?? null,
       client_id: event.client_id ?? null,
       meeting_purpose: (event.meeting_purpose as EventFormValues["meeting_purpose"]) ?? null,
@@ -181,7 +194,7 @@ export function EventForm({
 
   const form = useForm<EventFormInput>({
     resolver: zodResolver(eventFormSchema),
-    defaultValues: buildDefaultValues(event, defaults),
+    defaultValues: buildDefaultValues(event, defaults, recurringEditScope),
   })
 
   const watchedType = form.watch("type")
@@ -206,7 +219,7 @@ export function EventForm({
   const [recurrence, setRecurrence] = useState<RecurrenceConfig | null>(() => {
     // Single-occurrence edits are detached overrides — no recurrence.
     if (recurringEditScope === "single") return null
-    if (event?.rrule) {
+    if (event?.rrule && event.type !== "birthday") {
       try {
         const dtstart = event.master_start_time
           ? new Date(event.master_start_time)
@@ -251,8 +264,9 @@ export function EventForm({
     form.setValue("all_day", allDay)
   }
 
-  const showBusiness = watchedType === "meeting" || watchedType === "job"
-  const showClient = watchedType === "meeting" || watchedType === "job"
+  const isBirthday = watchedType === "birthday"
+  const showBusiness = watchedType === "meeting" || watchedType === "job" || isBirthday
+  const showClient = watchedType === "meeting" || watchedType === "job" || isBirthday
   const showReminderClient = false
   const showPurpose = watchedType === "meeting"
   const showGolfPurpose = watchedType === "golf"
@@ -261,7 +275,21 @@ export function EventForm({
   async function onSubmit(rawValues: EventFormInput) {
     const values = rawValues as EventFormValues
 
-    if (recurrence && values.type !== "job") {
+    if (values.type === "birthday") {
+      const day = new Date(values.start_time)
+      day.setHours(0, 0, 0, 0)
+      const dayEnd = new Date(day)
+      dayEnd.setHours(23, 59, 59, 999)
+      values.start_time = day
+      values.end_time = dayEnd
+      values.all_day = true
+      values.title = birthdayTitle(values.title)
+      values.meeting_purpose = null
+      values.golf_purpose = null
+      values.location = ""
+      values.rrule = recurringEditScope === "single" ? null : BIRTHDAY_RRULE
+      values.recurrence_end_date = null
+    } else if (recurrence && values.type !== "job") {
       values.rrule = rruleToString(buildRRule(recurrence, values.start_time))
       values.recurrence_end_date =
         recurrence.endType === "until" ? (recurrence.until ?? null) : null
@@ -356,8 +384,11 @@ export function EventForm({
                         if (value !== "golf") {
                           form.setValue("golf_purpose", null)
                         }
-                        if (value === "job") {
+                        if (value === "job" || value === "birthday") {
                           setRecurrence(null)
+                        }
+                        if (value === "birthday") {
+                          setAllDayWithTimes(true)
                         }
                       }}
                       className={cn(
@@ -382,11 +413,11 @@ export function EventForm({
             name="title"
             render={({ field }) => (
               <FormItem>
-                <FormLabel>Title *</FormLabel>
+                <FormLabel>{isBirthday ? "Name *" : "Title *"}</FormLabel>
                 <FormControl>
                   <Input
                     placeholder={
-                      "Event title"
+                      isBirthday ? "Whose birthday? e.g. Jeremy" : "Event title"
                     }
                     {...field}
                   />
@@ -437,7 +468,7 @@ export function EventForm({
               render={({ field }) => (
                 <FormItem>
                   <FormLabel>
-                    Business{watchedType === "job" || watchedType === "meeting" ? "" : ""}
+                    {isBirthday ? "Post for (optional)" : "Business"}
                   </FormLabel>
                   <div className="flex flex-wrap gap-2">
                     {BUSINESSES.map((biz) => {
@@ -524,7 +555,7 @@ export function EventForm({
               render={({ field }) => (
                 <FormItem>
                   <FormLabel>
-                    Client{watchedType === "job" ? " *" : ""}
+                    {isBirthday ? "Client (optional)" : `Client${watchedType === "job" ? " *" : ""}`}
                   </FormLabel>
                   <div className="flex gap-2 items-stretch">
                     <div className="flex-1">
@@ -644,206 +675,241 @@ export function EventForm({
             />
           )}
 
-          {/* All-day toggle */}
-          <FormField
-            control={form.control}
-            name="all_day"
-            render={({ field }) => (
-              <FormItem className="flex items-center justify-between">
-                <FormLabel className="mb-0">All day</FormLabel>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={field.value}
-                  onClick={() => {
-                    userToggledAllDay.current = true
-                    setAllDayWithTimes(!field.value)
-                  }}
-                  className={cn(
-                    "relative inline-flex h-6 w-11 items-center rounded-full transition-colors",
-                    field.value ? "bg-primary" : "bg-muted"
-                  )}
-                >
-                  <span
-                    className={cn(
-                      "inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform",
-                      field.value ? "translate-x-6" : "translate-x-1"
-                    )}
-                  />
-                </button>
-              </FormItem>
-            )}
-          />
+          {/* Birthday date — native input so past years are quick to pick */}
+          {isBirthday && (
+            <FormField
+              control={form.control}
+              name="start_time"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Birth date *</FormLabel>
+                  <FormControl>
+                    <Input
+                      type="date"
+                      className="h-9"
+                      value={field.value instanceof Date ? format(field.value, "yyyy-MM-dd") : ""}
+                      onChange={(e) => {
+                        if (!e.target.value) return
+                        const [y, m, d] = e.target.value.split("-").map(Number)
+                        const day = new Date(y, m - 1, d, 0, 0, 0, 0)
+                        field.onChange(day)
+                        form.setValue("end_time", new Date(y, m - 1, d, 23, 59, 59, 999))
+                      }}
+                    />
+                  </FormControl>
+                  <p className="text-xs text-muted-foreground">
+                    Repeats every year. Include the birth year to show their age.
+                  </p>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+          )}
 
-          {/* Starts / Ends */}
-          <div className="space-y-2">
-            {/* Starts row */}
-            <div className="flex items-center gap-2">
-              <Label className="w-14 shrink-0">Starts</Label>
-              <FormField
-                control={form.control}
-                name="start_time"
-                render={({ field }) => (
-                  <FormItem className="flex-1 min-w-0 space-y-0">
-                    <Popover open={calOpen} onOpenChange={setCalOpen}>
-                      <PopoverTrigger asChild>
-                        <Button variant="outline" className="w-full justify-start font-normal h-9">
-                          {field.value instanceof Date ? formatDateValue(field.value) : "Pick a date"}
-                        </Button>
-                      </PopoverTrigger>
-                      <PopoverContent className="w-auto p-0" align="start">
-                        <Calendar
-                          mode="single"
-                          selected={field.value instanceof Date ? field.value : undefined}
-                          onSelect={(date) => {
-                            if (!date) return
-                            const oldStart = field.value instanceof Date ? field.value : new Date()
-                            const newStart = new Date(date)
-                            newStart.setHours(oldStart.getHours(), oldStart.getMinutes(), 0, 0)
-                            field.onChange(newStart)
-                            const currentEnd = form.getValues("end_time")
-                            if (currentEnd instanceof Date && currentEnd.getTime() < newStart.getTime()) {
-                              const startDelta = newStart.getTime() - oldStart.getTime()
-                              form.setValue("end_time", new Date(currentEnd.getTime() + startDelta))
-                            }
-                            setCalOpen(false)
-                          }}
-                        />
-                      </PopoverContent>
-                    </Popover>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-              {!watchedAllDay && (
+          {!isBirthday && (
+            <>
+          {/* All-day toggle */}
+            <FormField
+              control={form.control}
+              name="all_day"
+              render={({ field }) => (
+                <FormItem className="flex items-center justify-between">
+                  <FormLabel className="mb-0">All day</FormLabel>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={field.value}
+                    onClick={() => {
+                      userToggledAllDay.current = true
+                      setAllDayWithTimes(!field.value)
+                    }}
+                    className={cn(
+                      "relative inline-flex h-6 w-11 items-center rounded-full transition-colors",
+                      field.value ? "bg-primary" : "bg-muted"
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        "inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform",
+                        field.value ? "translate-x-6" : "translate-x-1"
+                      )}
+                    />
+                  </button>
+                </FormItem>
+              )}
+            />
+  
+            {/* Starts / Ends */}
+            <div className="space-y-2">
+              {/* Starts row */}
+              <div className="flex items-center gap-2">
+                <Label className="w-14 shrink-0">Starts</Label>
                 <FormField
                   control={form.control}
                   name="start_time"
                   render={({ field }) => (
-                    <FormItem className="w-24 shrink-0 space-y-0">
-                      <FormControl>
-                        <Input
-                          type="time"
-                          className="h-9"
-                          value={field.value instanceof Date ? timeToHHMM(field.value) : ""}
-                          onChange={(e) => {
-                            const base = field.value instanceof Date ? field.value : new Date()
-                            field.onChange(setTimeOnDate(base, e.target.value))
-                          }}
-                        />
-                      </FormControl>
+                    <FormItem className="flex-1 min-w-0 space-y-0">
+                      <Popover open={calOpen} onOpenChange={setCalOpen}>
+                        <PopoverTrigger asChild>
+                          <Button variant="outline" className="w-full justify-start font-normal h-9">
+                            {field.value instanceof Date ? formatDateValue(field.value) : "Pick a date"}
+                          </Button>
+                        </PopoverTrigger>
+                        <PopoverContent className="w-auto p-0" align="start">
+                          <Calendar
+                            mode="single"
+                            selected={field.value instanceof Date ? field.value : undefined}
+                            onSelect={(date) => {
+                              if (!date) return
+                              const oldStart = field.value instanceof Date ? field.value : new Date()
+                              const newStart = new Date(date)
+                              newStart.setHours(oldStart.getHours(), oldStart.getMinutes(), 0, 0)
+                              field.onChange(newStart)
+                              const currentEnd = form.getValues("end_time")
+                              if (currentEnd instanceof Date && currentEnd.getTime() < newStart.getTime()) {
+                                const startDelta = newStart.getTime() - oldStart.getTime()
+                                form.setValue("end_time", new Date(currentEnd.getTime() + startDelta))
+                              }
+                              setCalOpen(false)
+                            }}
+                          />
+                        </PopoverContent>
+                      </Popover>
+                      <FormMessage />
                     </FormItem>
                   )}
                 />
-              )}
-            </div>
-
-            {/* Ends row */}
-            <div className="flex items-center gap-2">
-              <Label className="w-14 shrink-0">Ends</Label>
-              <FormField
-                control={form.control}
-                name="end_time"
-                render={({ field }) => (
-                  <FormItem className="flex-1 min-w-0 space-y-0">
-                    <Popover open={endCalOpen} onOpenChange={setEndCalOpen}>
-                      <PopoverTrigger asChild>
-                        <Button variant="outline" className="w-full justify-start font-normal h-9">
-                          {field.value instanceof Date ? formatDateValue(field.value) : "Pick a date"}
-                        </Button>
-                      </PopoverTrigger>
-                      <PopoverContent className="w-auto p-0" align="start">
-                        <Calendar
-                          mode="single"
-                          selected={field.value instanceof Date ? field.value : undefined}
-                          onSelect={(date) => {
-                            if (!date) return
-                            const currentEnd = field.value instanceof Date ? field.value : new Date()
-                            const newEnd = new Date(date)
-                            newEnd.setHours(
-                              currentEnd.getHours(),
-                              currentEnd.getMinutes(),
-                              currentEnd.getSeconds(),
-                              currentEnd.getMilliseconds()
-                            )
-                            field.onChange(newEnd)
-                            setEndCalOpen(false)
-                          }}
-                          disabled={(date) => {
-                            const start = form.getValues("start_time")
-                            if (!(start instanceof Date)) return false
-                            const startDay = new Date(start); startDay.setHours(0, 0, 0, 0)
-                            const checkDay = new Date(date); checkDay.setHours(0, 0, 0, 0)
-                            return checkDay.getTime() < startDay.getTime()
-                          }}
-                        />
-                      </PopoverContent>
-                    </Popover>
-                    <FormMessage />
-                  </FormItem>
+                {!watchedAllDay && (
+                  <FormField
+                    control={form.control}
+                    name="start_time"
+                    render={({ field }) => (
+                      <FormItem className="w-24 shrink-0 space-y-0">
+                        <FormControl>
+                          <Input
+                            type="time"
+                            className="h-9"
+                            value={field.value instanceof Date ? timeToHHMM(field.value) : ""}
+                            onChange={(e) => {
+                              const base = field.value instanceof Date ? field.value : new Date()
+                              field.onChange(setTimeOnDate(base, e.target.value))
+                            }}
+                          />
+                        </FormControl>
+                      </FormItem>
+                    )}
+                  />
                 )}
-              />
-              {!watchedAllDay && (
+              </div>
+  
+              {/* Ends row */}
+              <div className="flex items-center gap-2">
+                <Label className="w-14 shrink-0">Ends</Label>
                 <FormField
                   control={form.control}
                   name="end_time"
                   render={({ field }) => (
-                    <FormItem className="w-24 shrink-0 space-y-0">
-                      <FormControl>
-                        <Input
-                          type="time"
-                          className="h-9"
-                          value={field.value instanceof Date ? timeToHHMM(field.value) : ""}
-                          onChange={(e) => {
-                            const base = field.value instanceof Date ? field.value : new Date()
-                            field.onChange(setTimeOnDate(base, e.target.value))
-                          }}
-                        />
-                      </FormControl>
+                    <FormItem className="flex-1 min-w-0 space-y-0">
+                      <Popover open={endCalOpen} onOpenChange={setEndCalOpen}>
+                        <PopoverTrigger asChild>
+                          <Button variant="outline" className="w-full justify-start font-normal h-9">
+                            {field.value instanceof Date ? formatDateValue(field.value) : "Pick a date"}
+                          </Button>
+                        </PopoverTrigger>
+                        <PopoverContent className="w-auto p-0" align="start">
+                          <Calendar
+                            mode="single"
+                            selected={field.value instanceof Date ? field.value : undefined}
+                            onSelect={(date) => {
+                              if (!date) return
+                              const currentEnd = field.value instanceof Date ? field.value : new Date()
+                              const newEnd = new Date(date)
+                              newEnd.setHours(
+                                currentEnd.getHours(),
+                                currentEnd.getMinutes(),
+                                currentEnd.getSeconds(),
+                                currentEnd.getMilliseconds()
+                              )
+                              field.onChange(newEnd)
+                              setEndCalOpen(false)
+                            }}
+                            disabled={(date) => {
+                              const start = form.getValues("start_time")
+                              if (!(start instanceof Date)) return false
+                              const startDay = new Date(start); startDay.setHours(0, 0, 0, 0)
+                              const checkDay = new Date(date); checkDay.setHours(0, 0, 0, 0)
+                              return checkDay.getTime() < startDay.getTime()
+                            }}
+                          />
+                        </PopoverContent>
+                      </Popover>
+                      <FormMessage />
                     </FormItem>
                   )}
                 />
-              )}
+                {!watchedAllDay && (
+                  <FormField
+                    control={form.control}
+                    name="end_time"
+                    render={({ field }) => (
+                      <FormItem className="w-24 shrink-0 space-y-0">
+                        <FormControl>
+                          <Input
+                            type="time"
+                            className="h-9"
+                            value={field.value instanceof Date ? timeToHHMM(field.value) : ""}
+                            onChange={(e) => {
+                              const base = field.value instanceof Date ? field.value : new Date()
+                              field.onChange(setTimeOnDate(base, e.target.value))
+                            }}
+                          />
+                        </FormControl>
+                      </FormItem>
+                    )}
+                  />
+                )}
+              </div>
             </div>
-          </div>
-
-          {/* Repeat — hidden when editing a single occurrence (override has no rrule) */}
-          {recurringEditScope !== "single" && (
-            <div className={cn("space-y-1", isJob && "opacity-50")}>
-              <Label>Repeat</Label>
-              <button
-                type="button"
-                disabled={isJob}
-                onClick={() => !isJob && setRecurrenceOpen(true)}
-                className="w-full flex items-center justify-between rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm transition-colors hover:bg-accent disabled:cursor-not-allowed"
-              >
-                <span className={cn(!recurrence && "text-muted-foreground")}>
-                  {recurrence ? describeRecurrence(recurrence) : "Does not repeat"}
-                </span>
-                <ChevronRight size={16} className="text-muted-foreground shrink-0" />
-              </button>
-              {isJob && (
-                <p className="text-xs text-muted-foreground">
-                  Jobs cannot repeat. Save the job, then use Duplicate to create a similar one.
-                </p>
-              )}
-            </div>
-          )}
-
-          {/* Location */}
-          <FormField
-            control={form.control}
-            name="location"
-            render={({ field }) => (
-              <FormItem>
-                <FormLabel>Location</FormLabel>
-                <FormControl>
-                  <Input placeholder="Address or place name" {...field} />
-                </FormControl>
-                <FormMessage />
-              </FormItem>
+  
+            {/* Repeat — hidden when editing a single occurrence (override has no rrule) */}
+            {recurringEditScope !== "single" && (
+              <div className={cn("space-y-1", isJob && "opacity-50")}>
+                <Label>Repeat</Label>
+                <button
+                  type="button"
+                  disabled={isJob}
+                  onClick={() => !isJob && setRecurrenceOpen(true)}
+                  className="w-full flex items-center justify-between rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm transition-colors hover:bg-accent disabled:cursor-not-allowed"
+                >
+                  <span className={cn(!recurrence && "text-muted-foreground")}>
+                    {recurrence ? describeRecurrence(recurrence) : "Does not repeat"}
+                  </span>
+                  <ChevronRight size={16} className="text-muted-foreground shrink-0" />
+                </button>
+                {isJob && (
+                  <p className="text-xs text-muted-foreground">
+                    Jobs cannot repeat. Save the job, then use Duplicate to create a similar one.
+                  </p>
+                )}
+              </div>
             )}
-          />
+  
+            {/* Location */}
+            <FormField
+              control={form.control}
+              name="location"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Location</FormLabel>
+                  <FormControl>
+                    <Input placeholder="Address or place name" {...field} />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+            </>
+          )}
 
           {/* Description */}
           <FormField
