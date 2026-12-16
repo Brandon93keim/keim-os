@@ -7,6 +7,7 @@ import { isPast, parseISO } from "date-fns"
 import { useInvoices, useUnbilledJobs } from "@/lib/hooks/useInvoices"
 import { getEffectiveStatus } from "@/lib/invoiceStatus"
 import { getBusinessById } from "@/lib/constants"
+import { formatCurrency } from "@/lib/finance/format"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -60,6 +61,31 @@ function EmptyState({ onNew, filtered }: { onNew: () => void; filtered: boolean 
           </Button>
         </>
       )}
+    </div>
+  )
+}
+
+function balanceDue(inv: InvoiceSummary): number {
+  return Math.max(0, Number(inv.total) - Number(inv.amount_paid))
+}
+
+function UnpaidTotal({ invoices, label }: { invoices: InvoiceSummary[]; label: string }) {
+  const total = invoices.reduce((sum, inv) => sum + balanceDue(inv), 0)
+  const overdue = invoices
+    .filter((inv) => getEffectiveStatus(inv) === "overdue")
+    .reduce((sum, inv) => sum + balanceDue(inv), 0)
+  const count = invoices.length
+
+  return (
+    <div className="mx-4 mb-3 rounded-xl border bg-card px-4 py-3">
+      <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{label}</p>
+      <p className="mt-1 text-2xl font-semibold tabular-nums">{formatCurrency(total)}</p>
+      <p className="mt-0.5 text-sm text-muted-foreground">
+        {count} {count === 1 ? "invoice" : "invoices"}
+        {overdue > 0 && label !== "Total overdue" && (
+          <span className="text-destructive"> · {formatCurrency(overdue)} overdue</span>
+        )}
+      </p>
     </div>
   )
 }
@@ -140,6 +166,7 @@ export function InvoiceList() {
   }
 
   const isUnbilledTab = statusFilter === "unbilled"
+  const showUnpaidTotal = statusFilter === "unpaid" || statusFilter === "overdue"
 
   return (
     <>
@@ -240,6 +267,13 @@ export function InvoiceList() {
 
             {!isLoading && !error && filtered.length === 0 && (
               <EmptyState onNew={() => setCreateOpen(true)} filtered={isFiltered} />
+            )}
+
+            {!isLoading && !error && showUnpaidTotal && filtered.length > 0 && (
+              <UnpaidTotal
+                invoices={filtered}
+                label={statusFilter === "overdue" ? "Total overdue" : "Total unpaid"}
+              />
             )}
 
             {!isLoading && !error && filtered.length > 0 && (
