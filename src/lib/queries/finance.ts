@@ -297,22 +297,33 @@ export async function listPnLTransactions(
   } = await supabase.auth.getUser()
   if (!user) throw new Error("Not authenticated")
 
-  const { data, error } = await supabase
-    .from("transactions")
-    .select(`
-      *,
-      account:accounts!account_id(id, name, kind),
-      transfer_to_account:accounts!transfer_to_account_id(id, name)
-    `)
-    .eq("user_id", user.id)
-    .in("type", ["income", "expense"])
-    .eq("excluded_from_pnl", false)
-    .gte("occurred_on", dateFrom)
-    .lte("occurred_on", dateTo)
-    .order("occurred_on", { ascending: false })
+  // Supabase caps every response at 1,000 rows, so a year of transactions gets
+  // silently cut off (oldest months first). Page through until a short page.
+  const PAGE = 1000
+  const rows: TransactionWithRelations[] = []
+  for (let start = 0; ; start += PAGE) {
+    const { data, error } = await supabase
+      .from("transactions")
+      .select(`
+        *,
+        account:accounts!account_id(id, name, kind),
+        transfer_to_account:accounts!transfer_to_account_id(id, name)
+      `)
+      .eq("user_id", user.id)
+      .in("type", ["income", "expense"])
+      .eq("excluded_from_pnl", false)
+      .gte("occurred_on", dateFrom)
+      .lte("occurred_on", dateTo)
+      .order("occurred_on", { ascending: false })
+      .order("id", { ascending: true }) // stable order so pages never overlap or skip
+      .range(start, start + PAGE - 1)
 
-  if (error) throw error
-  return (data ?? []) as unknown as TransactionWithRelations[]
+    if (error) throw error
+    const page = (data ?? []) as unknown as TransactionWithRelations[]
+    rows.push(...page)
+    if (page.length < PAGE) break
+  }
+  return rows
 }
 
 // "personal" → business_id IS NULL; any other string → business_id = that UUID.
